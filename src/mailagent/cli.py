@@ -13,7 +13,7 @@ import sys
 
 import click
 
-from . import __version__, unsubscribe as unsub
+from . import __version__, client, unsubscribe as unsub
 from .auth import AuthError, revoke
 from .client import Gmail
 
@@ -160,6 +160,57 @@ def send_cmd(to: str, subject: str, body: str | None, cc: str | None, yes: bool)
     click.echo(text)
     _confirm("Send this?", yes)
     click.echo(f"sent {_gmail().send(to, subject, text, cc=cc)}")
+
+
+@main.group("draft", invoke_without_command=True)
+@click.option("--to", help="Recipient. Defaults to the sender when replying.")
+@click.option("--subject", help="Defaults to 'Re: <original>' when replying.")
+@click.option("--body", help="Body text. Omit to read from stdin.")
+@click.option("--cc")
+@click.option("--reply-to", "reply_to", metavar="MESSAGE_ID",
+              help="Save the draft as a reply in this message's thread.")
+@click.pass_context
+def draft_group(
+    ctx: click.Context,
+    to: str | None,
+    subject: str | None,
+    body: str | None,
+    cc: str | None,
+    reply_to: str | None,
+) -> None:
+    """Save a draft in Gmail. Never sends: you review and send it yourself."""
+    if ctx.invoked_subcommand is not None:
+        return
+    gmail = _gmail()
+    fields: dict[str, str] = {}
+    if reply_to:
+        fields = client.reply_fields(gmail.get(reply_to, with_body=False))
+    to = to or fields.get("to")
+    subject = subject or fields.get("subject")
+    if not to or not subject:
+        raise click.UsageError("--to and --subject are required unless --reply-to is given.")
+    text = body if body is not None else sys.stdin.read()
+    draft_id = gmail.create_draft(
+        to, subject, text, cc=cc,
+        thread_id=fields.get("thread_id"),
+        in_reply_to=fields.get("in_reply_to"),
+        references=fields.get("references"),
+    )
+    click.echo(f"To:      {to}")
+    click.echo(f"Subject: {subject}")
+    click.echo(f"drafted {draft_id}")
+
+
+@draft_group.command("ls")
+@click.option("-n", "--limit", default=20, show_default=True)
+def draft_ls(limit: int) -> None:
+    """List saved drafts."""
+    drafts = _gmail().drafts(limit)
+    if not drafts:
+        click.echo("No drafts.")
+        return
+    for draft_id, m in drafts:
+        click.echo(f"{draft_id}  {m.headers.get('to', '')[:38]:<38}  {m.subject[:60]}")
 
 
 @main.command("label")

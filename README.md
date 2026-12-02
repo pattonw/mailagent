@@ -2,7 +2,7 @@
 
 A small Gmail CLI, built to be driven by an agent as well as by hand.
 
-Reads, sends, archives, labels, and unsubscribes. It **cannot permanently
+Reads, sends, drafts, archives, labels, and unsubscribes. It **cannot permanently
 delete anything** — the OAuth scopes don't allow it.
 
 ## Why not just use an IMAP client
@@ -47,6 +47,10 @@ mailagent mark read <id>
 mailagent send --to a@b.com --subject "Hi" --body "text"
 echo "body from stdin" | mailagent send --to a@b.com --subject "Hi"
 
+mailagent draft --to a@b.com --subject "Hi" --body "text"   # saved, not sent
+mailagent draft --reply-to <id> --body "text"   # reply in that message's thread
+mailagent draft ls
+
 mailagent unsub scan -q "category:promotions" -n 100
 mailagent unsub run <id> [<id> ...]
 ```
@@ -77,7 +81,8 @@ Three deliberate choices:
 Gmail keeps for 30 days.
 
 **Mutations are confirmed.** Archive, trash, send, and unsubscribe all prompt
-unless you pass `-y`.
+unless you pass `-y`. `draft` doesn't prompt: it only saves to your Drafts
+folder, and sending it is still your click in Gmail.
 
 **Message bodies are untrusted input.** Email is written by strangers, and an
 agent reading your inbox is a prompt-injection target: a message can contain

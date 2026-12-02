@@ -131,6 +131,56 @@ def _parse(raw: dict, with_body: bool) -> Message:
     )
 
 
+def _compose(
+    to: str,
+    subject: str,
+    body: str,
+    cc: str | None = None,
+    bcc: str | None = None,
+    in_reply_to: str | None = None,
+    references: str | None = None,
+) -> EmailMessage:
+    msg = EmailMessage()
+    msg["To"] = to
+    msg["Subject"] = subject
+    if cc:
+        msg["Cc"] = cc
+    if bcc:
+        msg["Bcc"] = bcc
+    if in_reply_to:
+        msg["In-Reply-To"] = in_reply_to
+        msg["References"] = references or in_reply_to
+    msg.set_content(body)
+    return msg
+
+
+def _encode(msg: EmailMessage) -> str:
+    return base64.urlsafe_b64encode(msg.as_bytes()).decode()
+
+
+def reply_fields(original: Message) -> dict[str, str]:
+    """What a reply to ``original`` needs to land in the same thread.
+
+    Gmail threads a message when it carries the thread id *and* its subject
+    and ``References``/``In-Reply-To`` headers match the original, so all
+    three come from here.
+    """
+    subject = original.subject
+    if not subject.lower().startswith("re:"):
+        subject = f"Re: {subject}"
+    fields = {
+        "to": original.headers.get("reply-to") or original.sender,
+        "subject": subject,
+        "thread_id": original.thread_id,
+    }
+    message_id = original.headers.get("message-id", "")
+    if message_id:
+        earlier = original.headers.get("references", "")
+        fields["in_reply_to"] = message_id
+        fields["references"] = f"{earlier} {message_id}".strip()
+    return fields
+
+
 class Gmail:
     def __init__(self, interactive: bool = False):
         self._svc = build(
@@ -142,6 +192,7 @@ class Gmail:
     METADATA_HEADERS = [
         "From", "To", "Subject", "Date",
         "List-Unsubscribe", "List-Unsubscribe-Post",
+        "Message-ID", "References", "Reply-To",  # for threading a reply
     ]
 
     def search(self, query: str = "", limit: int = 20) -> list[Message]:
@@ -344,15 +395,7 @@ class Gmail:
         cc: str | None = None,
         bcc: str | None = None,
     ) -> str:
-        msg = EmailMessage()
-        msg["To"] = to
-        msg["Subject"] = subject
-        if cc:
-            msg["Cc"] = cc
-        if bcc:
-            msg["Bcc"] = bcc
-        msg.set_content(body)
-        raw = base64.urlsafe_b64encode(msg.as_bytes()).decode()
+        raw = _encode(_compose(to, subject, body, cc=cc, bcc=bcc))
         sent = (
             self._svc.users()
             .messages()
@@ -360,3 +403,50 @@ class Gmail:
             .execute()
         )
         return sent["id"]
+
+    # ---- drafts -----------------------------------------------------------
+
+    def create_draft(
+        self,
+        to: str,
+        subject: str,
+        body: str,
+        cc: str | None = None,
+        bcc: str | None = None,
+        thread_id: str | None = None,
+        in_reply_to: str | None = None,
+        references: str | None = None,
+    ) -> str:
+        """Save a draft and return its id. Nothing is sent.
+
+        Covered by ``gmail.modify``, so no extra scope is needed.
+        """
+        message: dict[str, str] = {
+            "raw": _encode(
+                _compose(
+                    to, subject, body, cc=cc, bcc=bcc,
+                    in_reply_to=in_reply_to, references=references,
+                )
+            )
+        }
+        if thread_id:
+            message["threadId"] = thread_id
+        draft = (
+            self._svc.users()
+            .drafts()
+            .create(userId="me", body={"message": message})
+            .execute()
+        )
+        return draft["id"]
+
+    def drafts(self, limit: int = 20) -> list[tuple[str, Message]]:
+        """Saved drafts as (draft id, message), newest first."""
+        listed = (
+            self._svc.users()
+            .drafts()
+            .list(userId="me", maxResults=limit)
+            .execute()
+            .get("drafts", [])
+        )
+        messages = self.get_many([d["message"]["id"] for d in listed])
+        return [(d["id"], m) for d, m in zip(listed, messages)]
